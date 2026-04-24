@@ -1,0 +1,91 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Dogfood: run the action on its own repo. Also verifies the action's
+  # install + run plumbing end-to-end (install script, scanner cache,
+  # SARIF emission) against a real lintel release.
+  self-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run lintel-action on self
+        uses: ./
+        with:
+          version: v0.2.2
+          hook: pre-push
+          output: sarif
+          output-file: lintel.sarif
+
+      - name: Verify SARIF structure
+        run: |
+          set -euo pipefail
+          test -f lintel.sarif
+          jq -e '.version == "2.1.0"' lintel.sarif
+          jq -e '.runs[0].tool.driver.name == "lintel"' lintel.sarif
+          # Clean repo -> zero results. Any finding here is either a real
+          # secret we shipped (bad) or a false positive regression (also bad).
+          jq -e '.runs[0].results | length == 0' lintel.sarif
+
+  # Negative test: confirm the action blocks when a known-dirty fixture is
+  # scanned. Fixture is generated at run time so it is never part of the
+  # committed tree (keeping the self-scan above honest).
+  detect-known-secret:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate dirty fixture
+        run: |
+          set -euo pipefail
+          mkdir -p dirty-fixture/.lintel
+          cd dirty-fixture
+          git init -q
+          git config user.email test@example.com
+          git config user.name test
+          cat > Dockerfile <<'EOF'
+          FROM node:20
+          ENV pass=Admin124
+          CMD ["node", "index.js"]
+          EOF
+          # Reuse the action repo's own minimal config so we do not have to
+          # duplicate it here.
+          cp ../.lintel/lintel.yaml .lintel/lintel.yaml
+          git add -A
+          git commit -q -m "initial"
+
+      - name: Run action on dirty fixture
+        id: dirty-run
+        uses: ./
+        with:
+          version: v0.2.2
+          working-directory: dirty-fixture
+          hook: pre-push
+          output: sarif
+          output-file: lintel.sarif
+          fail-on-findings: false
+
+      - name: Assert blocking finding for ENV pass=...
+        env:
+          EXIT_CODE: ${{ steps.dirty-run.outputs.exit-code }}
+        run: |
+          set -euo pipefail
+          sarif=dirty-fixture/lintel.sarif
+          test -f "$sarif"
+          jq -e '.runs[0].results | length > 0' "$sarif"
+          jq -e '[.runs[0].results[].ruleId] | any(. == "lintel.config-secret.pass")' "$sarif"
+          # Action exit-code output should report lintel ExitBlocking=1
+          # before fail-on-findings masked it.
+          test "$EXIT_CODE" = "1"

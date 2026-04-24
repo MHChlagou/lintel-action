@@ -1,0 +1,9 @@
+# Action report artifacts from self-dogfood runs
+lintel.sarif
+lintel.json
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/

@@ -1,0 +1,132 @@
+name: Lintel Security Gate
+description: Run lintel's shift-left security checks (secrets, malicious code, vulnerable deps, lint, format) in CI and upload findings as SARIF to GitHub Advanced Security.
+author: MHChlagou
+
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  version:
+    description: Lintel release tag to install (e.g. v0.2.2) or "latest".
+    required: false
+    default: latest
+  hook:
+    description: Hook context to simulate — pre-commit | pre-push | commit-msg. Use pre-push in CI to scan the full tree.
+    required: false
+    default: pre-push
+  output:
+    description: Output format — pretty | json | sarif. SARIF is recommended so the upload-sarif action can surface findings in the Security tab.
+    required: false
+    default: sarif
+  output-file:
+    description: Where to write the report when format is json or sarif. Ignored when format is pretty.
+    required: false
+    default: lintel.sarif
+  config:
+    description: Path to lintel.yaml. Defaults to the CLI's default (.lintel/lintel.yaml).
+    required: false
+    default: ''
+  working-directory:
+    description: Directory to invoke lintel in. Defaults to the workflow workspace.
+    required: false
+    default: ${{ github.workspace }}
+  install-scanners:
+    description: Run `lintel install --all` after installing lintel to fetch the scanner binaries declared in lintel.yaml.
+    required: false
+    default: 'true'
+  cache-scanners:
+    description: Cache `~/.lintel/bin` between runs, keyed on lintel version and lintel.yaml hash.
+    required: false
+    default: 'true'
+  fail-on-findings:
+    description: Exit the step with non-zero when lintel reports blocking findings. Set false to make the step always green (useful when you only upload SARIF and rely on PR annotations).
+    required: false
+    default: 'true'
+
+outputs:
+  report-path:
+    description: Absolute path to the generated report file (empty when output=pretty).
+    value: ${{ steps.run.outputs.report-path }}
+  exit-code:
+    description: Exit code from `lintel run`. 0 = clean, 1 = blocking findings, see lintel docs for others.
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install lintel
+      shell: bash
+      env:
+        LINTEL_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ "${LINTEL_VERSION}" = "latest" ] || [ -z "${LINTEL_VERSION}" ]; then
+          curl -fsSL https://raw.githubusercontent.com/MHChlagou/lintel/main/scripts/install.sh | sh
+        else
+          curl -fsSL https://raw.githubusercontent.com/MHChlagou/lintel/main/scripts/install.sh \
+            | sh -s -- --version "${LINTEL_VERSION}"
+        fi
+        lintel version
+
+    - name: Cache scanner binaries
+      if: inputs.install-scanners == 'true' && inputs.cache-scanners == 'true'
+      id: scanner-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.lintel/bin
+        # Key includes lintel version + lintel.yaml hash so a config change or
+        # upgrade invalidates the cache. hashFiles returns "" when the file is
+        # missing; that's fine - cache just won't match and install runs fresh.
+        key: lintel-scanners-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ hashFiles(format('{0}/.lintel/lintel.yaml', inputs.working-directory)) }}
+
+    - name: Install scanners
+      if: inputs.install-scanners == 'true' && steps.scanner-cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: lintel install --all
+
+    - name: Run lintel
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        HOOK: ${{ inputs.hook }}
+        OUTPUT: ${{ inputs.output }}
+        OUTPUT_FILE: ${{ inputs.output-file }}
+        CONFIG: ${{ inputs.config }}
+        FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+      run: |
+        set +e
+        args=(run --hook "${HOOK}" --output "${OUTPUT}")
+        if [ -n "${CONFIG}" ]; then
+          args+=(--config "${CONFIG}")
+        fi
+
+        if [ "${OUTPUT}" = "pretty" ]; then
+          lintel --no-color "${args[@]}"
+          exit_code=$?
+          report_path=""
+        else
+          lintel "${args[@]}" > "${OUTPUT_FILE}"
+          exit_code=$?
+          report_path="$(readlink -f "${OUTPUT_FILE}" 2>/dev/null || echo "${PWD}/${OUTPUT_FILE}")"
+          echo "::group::Lintel report (${OUTPUT})"
+          echo "Path: ${report_path}"
+          if [ -f "${OUTPUT_FILE}" ]; then
+            echo "Size: $(wc -c < "${OUTPUT_FILE}") bytes"
+          fi
+          echo "::endgroup::"
+        fi
+
+        echo "report-path=${report_path}" >> "${GITHUB_OUTPUT}"
+        echo "exit-code=${exit_code}" >> "${GITHUB_OUTPUT}"
+
+        # exit_code == 1 is lintel's "blocking findings" signal (spec §11.5).
+        # When fail-on-findings=false, translate that single case into success
+        # so the workflow can still run downstream steps (upload-sarif etc.).
+        if [ "${exit_code}" -eq 1 ] && [ "${FAIL_ON_FINDINGS}" = "false" ]; then
+          echo "::warning::lintel reported blocking findings; step forced green by fail-on-findings=false"
+          exit 0
+        fi
+        exit "${exit_code}"

@@ -1,0 +1,52 @@
+# Lintel config for the lintel-action repo itself. Intentionally minimal:
+# this repo is action manifests + docs + tiny YAML, so only the secrets scan
+# earns its keep. Serves as the self-dogfood fixture for CI.
+version: 1
+
+project:
+  name: lintel-action
+  type: auto
+
+binaries:
+  gitleaks:
+    command: gitleaks
+    version: "8.28.0"
+    install_hint: "https://github.com/gitleaks/gitleaks/releases/tag/v8.28.0"
+
+checks:
+  secrets:
+    enabled: true
+    engine: gitleaks
+    mode: block
+    scan:
+      staged_only: false
+      full_on_push: true
+  malicious_code:
+    enabled: false
+  dependencies:
+    enabled: false
+  lint:
+    enabled: false
+  format:
+    enabled: false
+
+scope:
+  staged_only: false
+  exclude_paths:
+    - ".git/**"
+
+hooks:
+  pre-commit:
+    checks: [secrets]
+    fail_fast: false
+  pre-push:
+    checks: [secrets]
+    fail_fast: true
+
+output:
+  format: pretty
+
+override:
+  env_var: LINTEL_SKIP
+  allow_no_verify: false
+  require_reason: true
