@@ -1,0 +1,66 @@
+name: Update major tag
+
+# When a GitHub Release is published, this workflow force-updates the
+# corresponding major tag (v1, v2, ...) to point at the new release.
+#
+# Users pin `uses: MHChlagou/lintel-action@v1` and expect it to auto-track
+# the latest v1.x.y — which is how every major GitHub Action works. Without
+# this workflow the `v1` tag stays frozen at whichever release first
+# created it, silently depriving users of patches.
+#
+# Guardrails:
+#   * Pre-releases and drafts are skipped (you don't want `v1` to move
+#     to a beta or an unpublished draft).
+#   * Tag name must match strict `vN.M.P` semver, otherwise the job
+#     exits clean — a typo'd release tag never clobbers `v1`.
+#   * The tag name is read from an env var, never interpolated inline
+#     into shell, so a crafted release name can't run code.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  retag:
+    name: Fast-forward major tag
+    if: github.event.release.prerelease == false && github.event.release.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # needed to push the updated major tag
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history + all tags
+
+      - name: Move major tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+
+          # Strict semver gate. Anything else (typos, custom tag names,
+          # pre-release shapes like v1.0.0-rc1) is a no-op — warn loud in
+          # the logs but keep the workflow green so a weird tag can't
+          # block subsequent legitimate releases.
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::release tag '$RELEASE_TAG' is not strict vN.M.P semver; skipping major-tag update"
+            exit 0
+          fi
+
+          # v1.0.1 -> v1, v2.3.4 -> v2, v10.0.0 -> v10.
+          major="${RELEASE_TAG%%.*}"
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # -f on both tag and push: we deliberately overwrite the
+          # previous target. Annotated tag carries a message visible in
+          # the GitHub UI.
+          git tag -f -a "$major" "$RELEASE_TAG" -m "$major tracks $RELEASE_TAG"
+          git push origin --force "refs/tags/$major"
+
+          echo "::notice::moved $major -> $RELEASE_TAG"
