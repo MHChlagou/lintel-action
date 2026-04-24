@@ -34,6 +34,10 @@ scope:
   staged_only: false
   exclude_paths:
     - ".git/**"
+    # Contains an intentional `ENV pass=Admin124` heredoc that constructs
+    # the dirty-fixture for the negative test in test.yml. Excluding the
+    # workflow prevents the self-scan from flagging its own test data.
+    - ".github/workflows/test.yml"
 
 hooks:
   pre-commit:
