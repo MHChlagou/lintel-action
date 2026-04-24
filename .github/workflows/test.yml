@@ -22,7 +22,7 @@ jobs:
       - name: Run lintel-action on self
         uses: ./
         with:
-          version: v0.2.2
+          version: v0.2.3
           hook: pre-push
           output: sarif
           output-file: lintel.sarif
@@ -70,7 +70,7 @@ jobs:
         id: dirty-run
         uses: ./
         with:
-          version: v0.2.2
+          version: v0.2.3
           working-directory: dirty-fixture
           hook: pre-push
           output: sarif
